@@ -1,0 +1,121 @@
+
+/* io setting */
+/* Coordinate setting */
+var base = {"x":0,"y":0,"z":0,"rx":0,"ry":0,"rz":0};
+var tcp = {"x":0,"y":0,"z":0,"rx":0,"ry":0,"rz":0};
+/* initialize */
+var initAlready = false;
+var isAlways = false;
+
+function gripperOn(n){
+	setGeneralDigitalOutput(n, 1);
+}
+
+function gripperOff(n){
+	setGeneralDigitalOutput(n, 0);	
+}
+
+function beforeStart(){
+  if(initAlready && !isAlways) return;
+  /* $(BEFORE_END) */
+	
+	initAlready = true;
+	isAlways = false;
+}
+
+/* Default TCP Setting */
+setToolCenterPoint({"x":0,"y":0,"z":145,"rx":180,"ry":0,"rz":-90});
+setPayload(0.92, {"x":0,"y":0,"z":70});
+
+/* Var Setting */
+var vel = 50;
+var acc = 100;
+var initLen = 30;		
+var upDownLen = 200;		
+var joint1move = 70;
+
+/* Calculate Position */
+var initPos = [0,-90,-90,-90,90,0]; 
+var point = [0,-107.28,-118.35,-44.37,90,0];
+//var point2_q = [-70,-107.28,-118.35,-44.37,90,0];
+
+var initOffset = createPose(0,0, initLen,0,0,0);
+var upDownOffset = createPose(0,0, upDownLen,0,0,0);
+// Point1
+var pointPose = convertJointToPose('tcp', point);
+var point1initPose = poseAdd(pointPose, initOffset);
+var point1 = convertPoseToJoint('tcp', point1initPose, point);
+
+/*var point2Pose = convertJointToPose('tcp', point2_q);
+var point2initPose = poseAdd(point2Pose, initOffset);*/
+var point2 = [
+	point1[0] - joint1move,
+	point1[1],
+	point1[2],
+	point1[3],
+	point1[4],
+	point1[5]
+];
+
+point2[0] = point1[0] -70;
+// Point1 Up Pose
+var point1Pose = convertJointToPose('tcp', point1);
+var point1UpPose = poseAdd(point1Pose, upDownOffset);
+var point1Up = convertPoseToJoint('tcp', point1UpPose, point1);
+
+// Point2 Up Pose
+var point2Pose = convertJointToPose('tcp', point2);
+var point2UpPose = poseAdd(point2Pose, upDownOffset);
+var point2Up = convertPoseToJoint('tcp', point2UpPose, point2);
+
+
+var initLoop = true;
+do{
+  beforeStart();
+	
+  gripperOff(0);
+  moveJoint(initPos, vel, acc, {"precisely":false}, function() {});
+	
+	/* Point1 Down */
+	moveJoint(point1, vel, acc, {"precisely":false}, function() {});
+		
+	/*gripperOn(0);
+	sleep(3000);*/
+	
+  while(true){
+				
+		/* Point1 Up */
+		/*moveLinear('tcp', point1UpPose, vel, acc, {}, function() {});*/
+		moveJoint(point1Up, vel, acc, {"precisely":false}, function() {});
+		
+    /* Move Point1 -> Point2 */
+		moveJoint(point2Up, vel, acc, {"precisely":false}, function() {});
+	
+		/* Point2 Down*/	
+		moveJoint(point2, vel, acc, {"precisely":false}, function() {});
+		
+		/*gripperOff(0);
+		sleep(1500);*/
+		
+		/* Pick Again*/
+		/*gripperOn(0);
+		sleep(3000);*/
+		
+		/* Point2 Up */
+		moveJoint(point2Up, vel, acc, {"precisely":false}, function() {});
+		
+		/* Move Point2 -> Point1 */
+		moveJoint(point1Up, vel, acc, {"precisely":false}, function() {});
+		
+		/* Point1 Down*/	
+		moveJoint(point1, vel, acc, {"precisely":false}, function() {});
+		
+		/*gripperOff(0);
+		sleep(1500);*/
+	
+  }
+  /* $(FIN_ROOT) */
+  if(initLoop) initLoop = false;
+  increaseProgramRepeatCount();
+}while(getProgramRepeatFlag());
+sleep(100);
