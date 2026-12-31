@@ -20,7 +20,9 @@ import importlib
 import signal
 import traceback
 from datetime import datetime
-from robot_utils_dcp2 import Robot, load_config, read_params, STATUS_KEYS
+from robot_utils_dcp2 import Robot, load_config, read_params, STATUS_FIELDS
+
+STATUS_KEYS = list(STATUS_FIELDS)                   # CSV 의 상태 열 이름
 
 # ===== 전달인자 =====
 USAGE = ("사용법: python3 data_recorder_nas_dcp2.py <frontIP|-> <sideIP|-> <ROBOT_IP> <NAS_FOLDER> <시나리오|-> "

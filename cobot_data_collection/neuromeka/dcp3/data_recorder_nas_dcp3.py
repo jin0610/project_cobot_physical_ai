@@ -1,7 +1,7 @@
 """
     뉴로메카 Indy7: CCTV 녹화 + 로봇 데이터 CSV 수집 + 시나리오 실행
 
-    전달인자 14개`:
+    전달인자 14개 :
     python3 data_recorder_nas_dcp3.py <frontIP|-> <sideIP|-> <ROBOT_IP> <NAS_FOLDER> <시나리오|->
                                 <제조사> <모델> <로봇번호> <조건> <방향> <동작> <무게코드> <예비1|-> <예비2|->
     예시:
@@ -23,8 +23,14 @@ import importlib
 import signal
 import traceback
 from datetime import datetime
-from robot_utils_dcp3 import (Robot, load_config, read_params, OP_NORMAL,
-                              OP_TEACHING, OP_COLLISION, OP_ERROR, OP_RESETTING, OP_SAFETY_STOP, EMG_BIT)
+from robot_utils_dcp3 import Robot, load_config, read_params, OP_NORMAL
+
+# 로봇 동작 상태(op_state) 번호. CSV 의 상태 열을 채울 때 사용
+OP_TEACHING, OP_COLLISION = 7, 8                    # 직접교시, 충돌
+OP_ERROR = (2, 15)                                  # 위반
+OP_RESETTING = (3, 4, 12)                           # 복구 중
+OP_SAFETY_STOP = (2, 8, 9, 15)                      # 위반, 충돌, 정지 후 전원 차단
+EMG_BIT = 1 << 18                                   # violation_code 의 비상정지 버튼 표시
 
 # ===== 전달인자 =====
 USAGE = ("사용법: python3 data_recorder_nas_dcp3.py <frontIP|-> <sideIP|-> <ROBOT_IP> <NAS_FOLDER> <시나리오|-> "

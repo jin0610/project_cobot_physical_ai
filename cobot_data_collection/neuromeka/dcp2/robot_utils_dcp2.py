@@ -1,9 +1,7 @@
 """
-Indy7 DCP2 공통 함수 (data_recorder_nas_dcp2.py 와 scenarios/ 가 같이 사용)
-  1. 설정 읽기    : load_config, read_params
-  2. Robot        : 로봇 연결, 통신, 이동, 정지, 좌표 계산 (DCP2 는 연결 1개를 수집과 시나리오가 번갈아 사용)
-  3. ScenarioBase : 시나리오 공통 (위치 계산, go, grip)
-  4. scenario_main: 시나리오 파일만 실행할 때
+    Indy7 DCP2 공통 함수
+    - Robot        : 로봇 연결, 이동, 정지, 좌표 계산 (연결 1개를 수집과 시나리오가 나눠 사용)
+    - ScenarioBase : 시나리오 공통 (위치 계산, go, grip)
 """
 import configparser
 import ctypes
@@ -29,7 +27,6 @@ STATUS_FIELDS = {"ready": "is_robot_ready", "busy": "is_busy", "movedone": "is_m
                  "home": "is_home", "zero": "is_zero", "resetting": "is_in_resetting",
                  "teaching": "is_teaching_mode", "direct_teaching": "is_direct_teaching_mode",
                  "emergency": "is_emergency_stop", "collision": "is_collided", "error": "is_error_state"}
-STATUS_KEYS = list(STATUS_FIELDS)
 
 
 # ===== 1. 설정 읽기 =====
@@ -61,6 +58,19 @@ def read_params(cfg):
 
 
 # ===== 2. 로봇 =====
+def move_progress(start, now, target):
+    """이동 진행률 (%). 가장 많이 움직이는 관절 기준"""
+    i = max(range(6), key=lambda k: abs(target[k] - start[k]))
+    length = target[i] - start[i]
+    return 100.0 if abs(length) < 0.5 else (now[i] - start[i]) / length * 100
+
+
+def run_action(action, start, now, target):
+    print(f"[동작] {time.strftime('%H:%M:%S')} {action.__name__}: 이동 {move_progress(start, now, target):.0f}% 지점, "
+          f"관절 {[round(a, 1) for a in now]}", flush=True)
+    action()
+
+
 class Robot:
     """DCP2 는 동시 연결이 1개뿐이라 수집 스레드와 시나리오가 연결 하나를 Lock 으로 나눠 쓴다.
     로봇 상태는 모든 응답에 같이 오므로 call 할 때마다 self.status 에 저장해 통신 횟수를 줄인다."""
@@ -69,6 +79,7 @@ class Robot:
         self.indy = IndyDCP2(ip, name)
         self.indy._recv_message = self._recv
         self.lock = threading.Lock()
+        self.turn = threading.Lock()                # 수집과 이동이 번갈아 통신하게 하는 순서표
         self.connected = False
         self.next_connect = 0.0
         self.status = {}
@@ -107,7 +118,9 @@ class Robot:
     def call(self, name, *args):
         """SDK 함수 호출. 예) robot.call("get_joint_pos")
         오류가 나면 연결을 버리고 다음 호출에서 새로 연결한다 (늦게 온 응답이 다음 값으로 읽히는 것 방지)."""
-        with self.lock:
+        with self.turn:
+            self.lock.acquire()
+        try:
             if not self.connected:
                 self._connect()
             try:
@@ -122,6 +135,8 @@ class Robot:
             self.status = {k: int(getattr(self.indy.robot_status, f)) for k, f in STATUS_FIELDS.items()}
             self.status_time = time.monotonic()
             return out
+        finally:
+            self.lock.release()
 
     def get_status(self, max_age=0.15):
         """max_age 초 안에 받은 상태가 있으면 그것을 쓰고, 없으면 새로 물어본다."""
@@ -144,12 +159,15 @@ class Robot:
             time.sleep(0.3)
         raise RuntimeError(f"{name} 명령이 거절되었습니다 (에러코드 {error})")
 
-    def wait_move(self):
-        """이동이 끝날 때까지 대기. 통신이 잠깐 끊기면 다시 연결될 때까지 기다린다."""
+    def wait_move(self, start=None, target=None, at=None, action=None):
+        """이동이 끝날 때까지 대기. action 이 있으면 at(%) 지점을 지날 때 한 번 실행하고
+        그때의 관절값을 돌려준다."""
+        action_q = None
         time.sleep(0.2)
         last_ok = time.monotonic()
         while True:
             try:
+                q = self.call("get_joint_pos") if action else None
                 st = self.get_status()
                 last_ok = time.monotonic()
             except (OSError, IndexError):
@@ -159,9 +177,15 @@ class Robot:
                 continue
             if st["emergency"] or st["collision"] or st["error"]:
                 raise RuntimeError(f"로봇 이상: {st}")
+            if action and move_progress(start, q, target) >= at:
+                run_action(action, start, q, target)
+                action, action_q = None, q
+                continue
             if not st["busy"]:
-                return
-            time.sleep(0.1)
+                if action:
+                    raise RuntimeError(f"{at}% 지점에 가기 전에 멈춰서 동작을 실행하지 못했습니다.")
+                return action_q
+            time.sleep(0.02 if action else 0.1)
 
     def stop(self):
         for _ in range(3):
@@ -230,17 +254,32 @@ class ScenarioBase:
     def run(self):
         raise NotImplementedError("시나리오 파일의 class 에 run() 을 적어야 합니다.")
 
-    def go(self, point, speed):
-        """지점으로 이동하고 끝날 때까지 대기. 예) self.go("p1Up", "down")"""
+    def go(self, point, speed, at=None, action=None):
+        """지점으로 이동하고 끝날 때까지 대기. 예) self.go("p1Up", "down")
+        이동 중 동작: self.go("p2Up", "move", at=50, action=self.grip_open)  -> 50% 지점에서 열기"""
+        if action and not 0 < at < 100:
+            raise ValueError(f"at 은 0~100 사이여야 합니다: {at}")
         if speed != self.now_speed:
             self.robot.send("set_joint_vel_level", self.c["level"][speed])
             self.now_speed = speed
+        start = self.robot.call("get_joint_pos") if action else None
         self.robot.send("joint_move_to", self.points[point])
-        self.robot.wait_move()
+        return self.robot.wait_move(start, self.points[point], at, action)
 
     def grip(self, number, value):
         """DO 번호에 신호 전달. 예) self.grip(0, 1)"""
         self.robot.send("set_do", number, value)
+
+    def grip_open(self):
+        self.grip(0, 1)
+        time.sleep(0.2)
+        self.grip(0, 0)
+
+    def grip_close(self):
+        self.grip(1, 1)
+        time.sleep(0.2)
+        self.grip(1, 0)
+        time.sleep(1)
 
     def make_points(self):
         """설정값으로 initPos, p1, p1Up, p2, p2Up 의 관절값을 계산한다 (한화 시나리오와 같은 방식)."""
