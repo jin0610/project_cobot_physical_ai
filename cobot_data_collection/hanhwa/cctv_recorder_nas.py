@@ -1,8 +1,10 @@
 import subprocess
 import os
 import csv
+import io
 import time
 import threading
+import traceback
 from datetime import datetime
 import sys
 
@@ -22,19 +24,29 @@ except ImportError:
 # 예: python3 cctv_recorder.py - - 192.168.20.10 -                 (로봇1만)
 # 예: nohup python3 cctv_recorder.py 192.168.10.50 192.168.10.51 192.168.20.10 192.168.20.11 &     백그라운드실행
 # ============================================================
-if len(sys.argv) != 6:
-    #print("사용법: python3 cctv_recorder.py <frontIP|-> <sideIP|-> <ROBOT1_IP|-> <ROBOT2_IP|->")
-    #print("예시:   python3 cctv_recorder.py 192.168.10.50 192.168.10.51 192.168.20.10 192.168.20.11")
+if len(sys.argv) != 14:
+    # print("사용법: python3 cctv_recorder.py <frontIP|-> <sideIP|-> <ROBOT1_IP|-> <ROBOT2_IP|->")
+    # print("예시:   python3 cctv_recorder.py 192.168.10.50 192.168.10.51 192.168.20.10 192.168.20.11")
     # print("예시:   python3 cctv_recorder.py 192.168.0.40 192.168.0.41 192.168.0.221 - ")
-    # print("사용법: python3 cctv_recorder_nas.py <frontIP|-> <sideIP|-> <ROBOT1_IP|-> <ROBOT2_IP|-> <NAS_FOLDER>")
-    print("예시: python3 cctv_recorder_nas.py 192.168.10.40 192.168.10.41 192.168.10.220 - hcr_5_1_cctv")
+    # print("사용법: python3 cctv_recorder_nas.py <frontIP|-> <sideIP|-> <ROBOT1_IP|-> <NAS_FOLDER|->")
+    print("예시: python3 cctv_recorder_nas.py 192.168.10.40 192.168.10.41 192.168.10.220 hcr5_1 hw hcr5 1 1 1 1 0 0 0")
     sys.exit(1)
 
 FRONT_IP = sys.argv[1]
 SIDE_IP = sys.argv[2]
-ROBOT1_IP = sys.argv[3]
-ROBOT2_IP = sys.argv[4]
-NAS_FOLDER = sys.argv[5]
+ROBOT_IP = sys.argv[3]
+NAS_FOLDER = sys.argv[4]
+MANUFACTURER = sys.argv[5]
+MODEL = sys.argv[6]
+ROBOT_NUM = int(sys.argv[7])
+CONDITION = int(sys.argv[8])
+DIRECTION = int(sys.argv[9])
+ACTION_TYPE = int(sys.argv[10])
+WEIGHT_CODE = int(sys.argv[11])
+SPARE01 = int(sys.argv[12]) if sys.argv[12] != "-" else 0
+SPARE02 = int(sys.argv[13]) if sys.argv[13] != "-" else 0
+
+FILE_INFO = f"{MANUFACTURER}_{MODEL}_{ROBOT_NUM:02d}_{CONDITION:02d}_{DIRECTION:02d}_{ACTION_TYPE:02d}_{WEIGHT_CODE:07d}_{SPARE01:02d}_{SPARE02:02d}"
 
 if not NAS_FOLDER.strip() or NAS_FOLDER in (".", "..") or "/" in NAS_FOLDER or "\\" in NAS_FOLDER:
     print("[ERROR] 올바른 NAS 폴더명을 입력해주세요.")
@@ -47,10 +59,8 @@ if SIDE_IP != "-":
     CAMERAS.append((SIDE_IP, "side"))
 
 ROBOTS = []
-if ROBOT1_IP != "-":
-    ROBOTS.append((ROBOT1_IP, "robot1"))
-if ROBOT2_IP != "-":
-    ROBOTS.append((ROBOT2_IP, "robot2"))
+if ROBOT_IP != "-":
+    ROBOTS.append((ROBOT_IP, "robot_sensor"))
 
 if not CAMERAS and not ROBOTS:
     print("카메라, 로봇 모두 \"-\"로 생략되어 실행할 대상이 없습니다.")
@@ -65,6 +75,9 @@ if ROBOTS and ModbusTcpClient is None:
 
 SEGMENT_MINUTES = 10                                                             # 녹화 시간(분)
 RECONNECT_WAIT_SEC = 20                                                          # 재연결 시도 간격(초)
+THREAD_RESTART_WAIT_SEC = 5                                                      # 스레드가 예외로 죽었을 때 재시작 대기(초)
+SAVE_RETRY_SEC = 30                                                              # CSV 저장 실패 시 재시도 간격(초)
+MAX_PENDING_SEGMENTS = 6                                                         # 저장 실패한 CSV 구간을 메모리에 보관할 최대 개수(6개=1시간)
 FFMPEG_PATH = "ffmpeg"                                                           # 리눅스 경로지정 안해도됨
 MOUNT_PATH = "/mnt/nas/cctv"                                                       # 녹화 파일을 저장할 기준 폴더
 BASE_DIR = os.path.join(MOUNT_PATH, NAS_FOLDER)
@@ -77,6 +90,28 @@ CAMERA_CREDENTIALS = {
     #"front": ("admin", "sd!!2828"),                // 계정 비밀번호 수정 필요 시   
     #"side": ("admin", "sd!!2828"),                 // 계정 비밀번호 수정 필요 시 
 }
+
+
+def log(msg):
+    """스레드 안에서 쓰는 print. 터미널이 닫혔거나 로그 파일(nohup.out)을 쓸 수 없어도
+    출력 실패 때문에 스레드가 죽지 않게 한다."""
+    try:
+        print(msg, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
+def run_forever(name, stop_event, target, *args):
+    """target을 실행하고, 예외로 죽으면 원인을 로그에 남긴 뒤 다시 실행한다.
+    target이 정상적으로 return하면(종료 신호, pymodbus 미설치 등) 재시작하지 않는다."""
+    while not stop_event.is_set():
+        try:
+            target(*args)
+            return
+        except Exception:
+            log(f"[{name}] {datetime.now():%Y-%m-%d %H:%M:%S} 스레드가 예외로 중단됨. "
+                f"{THREAD_RESTART_WAIT_SEC}초 후 재시작합니다.\n{traceback.format_exc()}")
+            stop_event.wait(timeout=THREAD_RESTART_WAIT_SEC)
 
 
 def build_rtsp_url(camera_ip, camera_name):
@@ -106,7 +141,7 @@ def build_day_dir(save_dir, dt):
 
 """ffmpeg를 실행해 RTSP 스트림을 H.264지정한 간격으로 파일 분할 저장."""
 def start_ffmpeg(rtsp_url, day_dir, camera_name):
-    output_pattern = os.path.join(day_dir, f"%Y%m%d_%Hh_%Mm_{camera_name}.mp4")
+    output_pattern = os.path.join(day_dir, f"%Y%m%d_%Hh_%Mm_{FILE_INFO}_{camera_name}.mp4")
     cmd = [
         FFMPEG_PATH,
         "-rtsp_transport", "tcp",   # udp로 변경가능
@@ -138,7 +173,7 @@ def stop_ffmpeg_gracefully(proc):
     try:
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
-        print("[경고] ffmpeg가 응답하지 않아 강제 종료합니다.")
+        log("[경고] ffmpeg가 응답하지 않아 강제 종료합니다.")
         proc.terminate()
         try:
             proc.wait(timeout=5)
@@ -148,7 +183,7 @@ def stop_ffmpeg_gracefully(proc):
 
 def record_camera(camera_ip, camera_name, stop_event):
     """카메라 한 대를 담당하는 녹화 루프. front/side 각각 스레드로 동시에 돈다."""
-    print(f"[{camera_name}] 스레드 시작 {datetime.now().strftime('%H:%M:%S.%f')[:-3]} (여기서부터 이 카메라 혼자 RTSP 연결 시도)")
+    log(f"[{camera_name}] 스레드 시작 {datetime.now().strftime('%H:%M:%S.%f')[:-3]} (여기서부터 이 카메라 혼자 RTSP 연결 시도)")
     rtsp_url = build_rtsp_url(camera_ip, camera_name)
     #save_dir = os.path.join(BASE_DIR, camera_name)  # front 또는 side
     save_dir = BASE_DIR  # front/side/robot 전부 같은 날짜 폴더에 모으고, 파일명으로만 구분
@@ -158,22 +193,22 @@ def record_camera(camera_ip, camera_name, stop_event):
         today = datetime.now().date()
         day_dir = build_day_dir(save_dir, datetime.now())
         proc = start_ffmpeg(rtsp_url, day_dir, camera_name)
-        print(f"[{camera_name}] 녹화 시작 -> {day_dir} 에 {SEGMENT_MINUTES}분 단위로 H.264 저장")
+        log(f"[{camera_name}] 녹화 시작 -> {day_dir} 에 {SEGMENT_MINUTES}분 단위로 H.264 저장")
 
         while True:
             if stop_event.wait(timeout=5):
-                print(f"[{camera_name}] 종료 신호 수신. 안전하게 마무리하는 중...")
+                log(f"[{camera_name}] 종료 신호 수신. 안전하게 마무리하는 중...")
                 stop_ffmpeg_gracefully(proc)
-                print(f"[{camera_name}] 종료 완료.")
+                log(f"[{camera_name}] 종료 완료.")
                 return
 
             if proc.poll() is not None:
-                print(f"[{camera_name}] ffmpeg 종료 (code={proc.returncode}). "
-                      f"{RECONNECT_WAIT_SEC}초 후 재연결합니다.")
+                log(f"[{camera_name}] ffmpeg 종료 (code={proc.returncode}). "
+                    f"{RECONNECT_WAIT_SEC}초 후 재연결합니다.")
                 break
 
             if datetime.now().date() != today:
-                print(f"[{camera_name}] 날짜가 바뀜.")
+                log(f"[{camera_name}] 날짜가 바뀜.")
                 stop_ffmpeg_gracefully(proc)
                 break
 
@@ -189,9 +224,9 @@ POLL_INTERVAL_SEC = 0.001      # 로봇 값을 읽는 주기(초). 실제 주기
 ADDRESS_BASE = 0
 
 # ------------------------------------------------------------
-# 메모리맵(HCR5) 기준, Robot State / Joint / TCP / Current 4개 그룹을
-# 각각 별도 함수로 읽어온다. 그룹마다 주소가 이어져 있어서(연속 주소) 그룹당
-# Modbus 호출 1번으로 한번에 읽는다 (매 1초마다 그룹당 1회, 총 4회 호출).
+# 메모리맵(HCR5) 기준, Robot State / Joint / TCP / Current / Digital IO 5개 그룹을
+# 각각 별도 함수로 읽어온다. 주소가 이어진 구간은 Modbus 호출 1번으로 한번에 읽는다.
+# 1회 폴링당 호출 수: Robot State 1 + Joint 4 + TCP 1 + Current 1 + Digital IO 2 = 총 9회.
 # ------------------------------------------------------------
 
 ROBOT_STATE_FIELDS = [
@@ -216,7 +251,10 @@ TCP_FIELDS = ["tcp_x", "tcp_y", "tcp_z", "tcp_rx", "tcp_ry", "tcp_rz"]  # 400~40
 
 CURRENT_FIELDS = ["power", "voltage", "current"]  # 500(1/10 W), 501(mV), 502(mA)
 
-FIELDNAMES = ["timestamp"] + ROBOT_STATE_FIELDS + JOINT_FIELDS + TCP_FIELDS + CURRENT_FIELDS
+DIGITAL_INPUT_FIELDS = ["gripper_status"]
+DIGITAL_OUPUT_FIELDS = ["gripper_control"]
+
+FIELDNAMES = ["timestamp"] + ROBOT_STATE_FIELDS + JOINT_FIELDS + TCP_FIELDS + CURRENT_FIELDS + DIGITAL_INPUT_FIELDS + DIGITAL_OUPUT_FIELDS
 
 
 USE_INPUT_REGISTERS = True
@@ -253,11 +291,11 @@ def read_robot_state(client):
     try:
         resp = _read_holding(client, protocol_address, len(ROBOT_STATE_FIELDS))
     except Exception as e:
-        print(f"[modbus] Robot State 읽기 실패: {e}")
+        log(f"[modbus] Robot State 읽기 실패: {e}")
         return _empty_result(ROBOT_STATE_FIELDS)
 
     if resp is None or resp.isError():
-        print(f"[modbus] Robot State 읽기 실패 (주소 {protocol_address}, 개수 {len(ROBOT_STATE_FIELDS)}): {resp}")
+        log(f"[modbus] Robot State 읽기 실패 (주소 {protocol_address}, 개수 {len(ROBOT_STATE_FIELDS)}): {resp}")
         return _empty_result(ROBOT_STATE_FIELDS)
 
     regs = resp.registers
@@ -272,10 +310,10 @@ def _read_joint_block(client, start_address, count, block_name):
     try:
         resp = _read_holding(client, protocol_address, count)
     except Exception as e:
-        print(f"[modbus] Joint-{block_name} 읽기 실패: {e}")
+        log(f"[modbus] Joint-{block_name} 읽기 실패: {e}")
         return None
     if resp is None or resp.isError():
-        print(f"[modbus] Joint-{block_name} 읽기 실패 (주소 {protocol_address}, 개수 {count}): {resp}")
+        log(f"[modbus] Joint-{block_name} 읽기 실패 (주소 {protocol_address}, 개수 {count}): {resp}")
         return None
     return resp.registers
 
@@ -303,11 +341,11 @@ def read_tcp(client):
     try:
         resp = _read_holding(client, protocol_address, len(TCP_FIELDS))
     except Exception as e:
-        print(f"[modbus] TCP 읽기 실패: {e}")
+        log(f"[modbus] TCP 읽기 실패: {e}")
         return _empty_result(TCP_FIELDS)
 
     if resp is None or resp.isError():
-        print(f"[modbus] TCP 읽기 실패 (주소 {protocol_address}, 개수 {len(TCP_FIELDS)}): {resp}")
+        log(f"[modbus] TCP 읽기 실패 (주소 {protocol_address}, 개수 {len(TCP_FIELDS)}): {resp}")
         return _empty_result(TCP_FIELDS)
 
     regs = resp.registers
@@ -320,11 +358,11 @@ def read_current(client):
     try:
         resp = _read_holding(client, protocol_address, len(CURRENT_FIELDS))
     except Exception as e:
-        print(f"[modbus] Current 읽기 실패: {e}")
+        log(f"[modbus] Current 읽기 실패: {e}")
         return _empty_result(CURRENT_FIELDS)
 
     if resp is None or resp.isError():
-        print(f"[modbus] Current 읽기 실패 (주소 {protocol_address}, 개수 {len(CURRENT_FIELDS)}): {resp}")
+        log(f"[modbus] Current 읽기 실패 (주소 {protocol_address}, 개수 {len(CURRENT_FIELDS)}): {resp}")
         return _empty_result(CURRENT_FIELDS)
 
     regs = resp.registers
@@ -333,15 +371,48 @@ def read_current(client):
         "voltage": regs[1],
         "current": regs[2],
     }
+    
+def read_digital_input(client):
+    """Digital Input 그룹: Digital Input 1번(21)"""
+    protocol_address = 21 - ADDRESS_BASE
+    try:
+        resp = _read_holding(client, protocol_address, len(DIGITAL_INPUT_FIELDS))
+    except Exception as e:
+        log(f"[modbus] Digital Input 읽기 실패: {e}")
+        return _empty_result(DIGITAL_INPUT_FIELDS)
 
+    if resp is None or resp.isError():
+        log(f"[modbus] Digital Input 읽기 실패 (주소 {protocol_address}, 개수 {len(DIGITAL_INPUT_FIELDS)}): {resp}")
+        return _empty_result(DIGITAL_INPUT_FIELDS)
 
+    regs = resp.registers
+    return {"gripper_status": regs[0]}
+
+def read_digital_output(client):
+    """Digital output 그룹: Digital Output 1번(2)."""
+    protocol_address = 2 - ADDRESS_BASE
+    try:
+        resp = _read_holding(client, protocol_address, len(DIGITAL_OUPUT_FIELDS))
+    except Exception as e:
+        log(f"[modbus] Digital Output 읽기 실패: {e}")
+        return _empty_result(DIGITAL_OUPUT_FIELDS)
+
+    if resp is None or resp.isError():
+        log(f"[modbus] Digital Output 읽기 실패 (주소 {protocol_address}, 개수 {len(DIGITAL_OUPUT_FIELDS)}): {resp}")
+        return _empty_result(DIGITAL_OUPUT_FIELDS)
+
+    regs = resp.registers
+    return {"gripper_control": regs[0] % 16}
+    
 def read_modbus_registers(client):
-    """Robot State / Joint / TCP / Current 4개 그룹을 각각 읽어서 한 행(row)으로 합친다."""
+    """Robot State / Joint / TCP / Current / Digital IO 5개 그룹을 각각 읽어서 한 행(row)으로 합친다."""
     result = {}
     result.update(read_robot_state(client))
     result.update(read_joint(client))
     result.update(read_tcp(client))
     result.update(read_current(client))
+    result.update(read_digital_input(client))
+    result.update(read_digital_output(client))
     return result
 
 
@@ -353,71 +424,106 @@ def current_window_start(dt):
     return dt.replace(minute=minute, second=0, microsecond=0)
 
 
+def row_to_csv(row):
+    """행 하나를 CSV 한 줄(문자열)로 바꾼다. dict 그대로 쌓으면 10분에 로봇 1대당 200MB 이상
+    차지하므로, 문자열로 바꿔서 쌓는다."""
+    line = io.StringIO()
+    csv.DictWriter(line, fieldnames=FIELDNAMES).writerow(row)
+    return line.getvalue()
+
+
 def flush_buffer(day_dir, buffer, window_start, robot_name):
     """buffer(이번 10분 구간에 쌓인 행들)를 영상 segment처럼 독립된 새 CSV 파일 하나로 저장한다. 
-    저장경로는 영성저장경로와 동일"""
+    저장경로는 영상저장경로와 동일"""
     if not buffer:
         return
 
-    filename = window_start.strftime(f"%Y%m%d_%Hh_%Mm_{robot_name}.csv")
+    filename = window_start.strftime(f"%Y%m%d_%Hh_%Mm_{FILE_INFO}_{robot_name}.csv")
     path = os.path.join(day_dir, filename)
 
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
-        writer = csv.DictWriter(f, fieldnames=FIELDNAMES)
-        writer.writeheader()
-        for row in buffer:
-            writer.writerow(row)
+        csv.DictWriter(f, fieldnames=FIELDNAMES).writeheader()
+        f.writelines(buffer)
 
 
-def poll_robot(robot_ip, robot_name, stop_event):
+def new_robot_state():
+    """로봇 스레드가 재시작돼도 유지되어야 하는 데이터. 스레드 밖(main)에서 만들어 넘겨준다."""
+    return {
+        "client": None,     # 마지막으로 쓴 Modbus 연결 (재시작 시 이전 연결을 닫기 위해 보관)
+        "window": None,     # 지금 쌓고 있는 구간의 시작 시각
+        "buffer": [],       # 지금 구간에 쌓인 CSV 줄들
+        "pending": [],      # 아직 저장하지 못한 구간들 [(구간 시작 시각, CSV 줄들), ...]
+        "next_retry": 0.0,  # 저장 실패 후 다음 재시도 시각 (time.monotonic 기준)
+    }
+
+
+def close_window(state, robot_name):
+    """지금 구간을 마감해서 저장 대기열(pending)로 옮긴다."""
+    if state["buffer"]:
+        state["pending"].append((state["window"], state["buffer"]))
+        state["buffer"] = []
+        state["next_retry"] = 0.0
+    while len(state["pending"]) > MAX_PENDING_SEGMENTS:
+        lost_window, lost_rows = state["pending"].pop(0)
+        log(f"[{robot_name}] [경고] 저장 실패가 계속되어 {lost_window:%Y-%m-%d %H:%M} 구간 {len(lost_rows)}행을 버립니다.")
+
+
+def save_pending(state, robot_name):
+    """대기 중인 구간을 오래된 것부터 저장한다. 실패하면 버리지 않고 SAVE_RETRY_SEC 후 다시 시도한다."""
+    while state["pending"]:
+        window, rows = state["pending"][0]
+        try:
+            # NAS가 빠진 상태에서 쓰면 라즈베리파이 SD카드에 저장되므로 먼저 확인
+            if not os.path.ismount(MOUNT_PATH):
+                raise OSError(f"NAS가 마운트되어 있지 않습니다: {MOUNT_PATH}")
+            flush_buffer(build_day_dir(BASE_DIR, window), rows, window, robot_name)
+        except Exception as e:
+            log(f"[{robot_name}] {datetime.now():%Y-%m-%d %H:%M:%S} CSV 저장 실패 ({window:%H:%M} 구간, "
+                f"대기 {len(state['pending'])}개): {e!r} -> {SAVE_RETRY_SEC}초 후 재시도")
+            state["next_retry"] = time.monotonic() + SAVE_RETRY_SEC
+            return
+        state["pending"].pop(0)
+        log(f"[{robot_name}] CSV 저장 완료: {window:%Y-%m-%d %H:%M} 구간 {len(rows)}행")
+
+
+def poll_robot(robot_ip, robot_name, stop_event, state):
     """로봇 한 대를 담당하는 폴링 루프. POLL_INTERVAL_SEC마다 읽어서 버퍼에 쌓고,
     영상 segment와 똑같이 SEGMENT_MINUTES(정각 10분 등) 경계가 바뀔 때 CSV로 저장한다."""
-    print(f"[{robot_name}] 스레드 시작 {datetime.now().strftime('%H:%M:%S.%f')[:-3]} (여기서부터 이 로봇 혼자 Modbus 연결 시도)")
+    log(f"[{robot_name}] 스레드 시작 {datetime.now().strftime('%H:%M:%S.%f')[:-3]} (여기서부터 이 로봇 혼자 Modbus 연결 시도)")
     if ModbusTcpClient is None:
-        print(f"[{robot_name}] pymodbus 미설치로 통신을 시작할 수 없습니다. (pip install pymodbus)")
+        log(f"[{robot_name}] pymodbus 미설치로 통신을 시작할 수 없습니다. (pip install pymodbus)")
         return
 
-    save_dir = BASE_DIR  # front/side/robot 전부 같은 날짜 폴더에 모으고, 파일명으로만 구분
-    #save_dir = os.path.join(BASE_DIR, "robot")
-    os.makedirs(save_dir, exist_ok=True)
+    if state["client"] is not None:  # 예외로 죽었다가 재시작된 경우, 이전 연결을 먼저 정리
+        try:
+            state["client"].close()
+        except Exception:
+            pass
+    client = state["client"] = ModbusTcpClient(robot_ip, port=MODBUS_PORT)
 
-    client = ModbusTcpClient(robot_ip, port=MODBUS_PORT)
-
-    buffer = []
-    current_day_dir = None
-    today = None
-    current_window = None  # 지금 몇 번째 SEGMENT_MINUTES 구간인지 (영상 segment와 동기화용)
-
-    # 1회 폴링(Robot State+Joint 4블록+TCP+Current = 총 7번 요청) 실제 소요시간 측정용
+    # 1회 폴링(Robot State+Joint 4블록+TCP+Current+Digital IO 2개 = 총 9번 요청) 실제 소요시간 측정용
     read_duration_sum = 0.0
     read_duration_count = 0
 
-    print(f"[{robot_name}] 로봇 통신 시작 -> {robot_ip}:{MODBUS_PORT}, "
+    log(f"[{robot_name}] 로봇 통신 시작 -> {robot_ip}:{MODBUS_PORT}, "
           f"{POLL_INTERVAL_SEC}초 주기로 읽어서 {SEGMENT_MINUTES}분(영상 segment) 경계마다 CSV 저장")
 
     while not stop_event.is_set():
         now = datetime.now()
         window = current_window_start(now)
 
-        if current_window is None:
-            current_window = window
-            today = now.date()
-            current_day_dir = build_day_dir(save_dir, now)
-        elif window != current_window:
-            if buffer:
-                flush_buffer(current_day_dir, buffer, current_window, robot_name)
-                buffer = []
-            current_window = window
-            if now.date() != today:
-                today = now.date()
-                current_day_dir = build_day_dir(save_dir, now)
-                print(f"[{robot_name}] 날짜가 바뀜 -> {current_day_dir}")
+        if window != state["window"]:
+            close_window(state, robot_name)
+            state["window"] = window
+
+        if state["pending"] and time.monotonic() >= state["next_retry"]:
+            save_pending(state, robot_name)
 
         try:
             if not client.is_socket_open():
                 client.connect()
         except Exception as e:
-            print(f"[{robot_name}] 연결 실패: {e}")
+            log(f"[{robot_name}] 연결 실패: {e}")
 
         row = {"timestamp": now.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]}
         if client.is_socket_open():
@@ -429,7 +535,7 @@ def poll_robot(robot_ip, robot_name, stop_event):
             if read_duration_count >= 100:
                 avg_ms = (read_duration_sum / read_duration_count) * 1000
                 max_hz = 1000 / avg_ms if avg_ms > 0 else float("inf")
-                print(f"[{robot_name}] 1회 폴링(7번 요청) 평균 소요시간: {avg_ms:.1f} ms "
+                log(f"[{robot_name}] 1회 폴링(9번 요청) 평균 소요시간: {avg_ms:.1f} ms "
                       f"-> 이 장비/네트워크에서 낼 수 있는 이론적 최대 속도 ~{max_hz:.1f}회/초")
                 read_duration_sum = 0.0
                 read_duration_count = 0
@@ -437,19 +543,21 @@ def poll_robot(robot_ip, robot_name, stop_event):
             for name in FIELDNAMES[1:]:
                 row[name] = ""
 
-        buffer.append(row)
+        state["buffer"].append(row_to_csv(row))
 
         if stop_event.wait(timeout=POLL_INTERVAL_SEC):
             break
 
-    print(f"[{robot_name}] 종료 신호 수신. 남은 데이터 저장 중...")
-    if buffer:
-        flush_buffer(current_day_dir, buffer, current_window, robot_name)
+    log(f"[{robot_name}] 종료 신호 수신. 남은 데이터 저장 중...")
+    close_window(state, robot_name)
+    save_pending(state, robot_name)
+    if state["pending"]:
+        log(f"[{robot_name}] [경고] 저장하지 못한 구간 {len(state['pending'])}개가 남은 채 종료합니다.")
     try:
         client.close()
     except Exception:
         pass
-    print(f"[{robot_name}] 종료 완료.")
+    log(f"[{robot_name}] 종료 완료.")
 
 
 def main():
@@ -478,12 +586,14 @@ def main():
     print(f"[main] 스레드 생성 시작 {datetime.now().strftime('%H:%M:%S.%f')[:-3]}")
 
     for camera_ip, camera_name in CAMERAS:
-        t = threading.Thread(target=record_camera, args=(camera_ip, camera_name, stop_event), daemon=True)
+        t = threading.Thread(target=run_forever, args=(camera_name, stop_event, record_camera,
+                                                       camera_ip, camera_name, stop_event), daemon=True)
         t.start()
         threads.append(t)
 
     for robot_ip, robot_name in ROBOTS:
-        t = threading.Thread(target=poll_robot, args=(robot_ip, robot_name, stop_event), daemon=True)
+        t = threading.Thread(target=run_forever, args=(robot_name, stop_event, poll_robot,
+                                                       robot_ip, robot_name, stop_event, new_robot_state()), daemon=True)
         t.start()
         threads.append(t)
 
