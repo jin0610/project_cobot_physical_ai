@@ -1,0 +1,61 @@
+"""
+    Indy7 DCP2 Digital I/O Test
+    실행 : python3 digital_io_dcp2.py
+    사용 : "DO번호 값" 입력 (예: 0 1 -> DO0에 1 전달). q 입력 시 종료
+"""
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from neuromeka import IndyDCP2
+
+ROBOT_IP = "192.168.10.241"
+ROBOT_NAME = "NRMK-Indy7"
+IO_COUNT = 20                       # DI, DO 각각 0~19번
+
+
+### 0.5초마다 DI, DO 값을 새 창에 출력
+def show_io(window):
+    while True:
+        print("\n번호       " + "".join(f"{i:>3}" for i in range(IO_COUNT)), file=window, flush=True)
+        for name, values in (("DI", indy.get_di()), ("DO", indy.get_do())):
+            print(time.strftime("%H:%M:%S ") + name + "".join(f"{v:>3}" for v in values[:IO_COUNT]), file=window, flush=True)
+        time.sleep(0.5)
+
+
+# 1. 연결
+indy = IndyDCP2(ROBOT_IP, ROBOT_NAME)
+if not indy.connect():
+    sys.exit("[ERROR] 로봇에 연결할 수 없습니다.")
+
+try:
+    # 2. DI, DO 출력 (새 터미널 창)
+    terminal = shutil.which("lxterminal") or shutil.which("gnome-terminal") or shutil.which("xterm")
+    if terminal:
+        read_fd, write_fd = os.pipe()           # 이 프로그램 -> 새 창으로 값을 보내는 통로
+        subprocess.Popen([terminal, "-e", f"cat /proc/{os.getpid()}/fd/{read_fd}"])
+        threading.Thread(target=show_io, args=(os.fdopen(write_fd, "w"),), daemon=True).start()
+    else:
+        print("[ERROR] 새 창을 열 수 있는 터미널 프로그램이 없습니다. DI, DO 값은 출력되지 않습니다.")
+
+    # 3. DO 신호 전달
+    while True:
+        text = input(f"\nDO번호(0~{IO_COUNT - 1}) 값(0/1), 종료 q: ").strip()
+        if text.lower() == "q":
+            break
+        try:
+            index, value = map(int, text.split())
+        except ValueError:
+            index = value = -1
+        if not 0 <= index < IO_COUNT or value not in (0, 1):
+            print("'번호 값' 형식으로 입력하세요. (예: 0 1)")
+            continue
+        error = indy.set_do(index, value)
+        print(f"[ERROR] 명령이 거절되었습니다. (에러코드 {error})" if error else f"[전달] DO{index} = {value}")
+except KeyboardInterrupt:
+    print("\n[종료]")
+finally:
+    # 4. 연결 해제
+    indy.disconnect()
