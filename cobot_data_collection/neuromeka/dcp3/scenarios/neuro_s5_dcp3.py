@@ -7,14 +7,14 @@
 import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from robot_utils_dcp3 import ScenarioBase, scenario_main
+from robot_utils_dcp3 import ScenarioBase, scenario_main, DO_CLOSE
 
 DROP_AT = 50                        # 떨어뜨릴 위치. p1 -> p1Up 구간의 몇 % 지점 (0~100 %)
 
 
 class Scenario(ScenarioBase):
     def run(self):
-        self.grip(1, 0)             # 지난번에 닫기 신호가 켜진 채 끝났을 경우를 대비
+        self.grip(DO_CLOSE, 0)      # 지난번에 닫기 신호가 켜진 채 끝났을 경우를 대비
         self.grip_open()
         self.go("initPos", "init")
         self.go("p1Up", "init")

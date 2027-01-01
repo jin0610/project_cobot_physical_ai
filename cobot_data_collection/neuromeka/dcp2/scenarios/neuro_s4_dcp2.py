@@ -8,7 +8,7 @@ import os
 import sys
 import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from robot_utils_dcp2 import ScenarioBase, scenario_main
+from robot_utils_dcp2 import ScenarioBase, scenario_main, DO_CLOSE
 
 DROP_AT = 50                        # 떨어뜨릴 위치. p1Up -> p2Up 구간의 몇 % 지점 (0~100 %)
 PICK_OFFSET = None                  # 놓은 각도에서 진행 방향으로 더 밀려간 각도 (deg). 재서 입력
@@ -25,7 +25,7 @@ class Scenario(ScenarioBase):
         self.points["dropUp"] = [j1] + self.points["p1Up"][1:]
 
     def run(self):
-        self.grip(1, 0)             # 지난번에 닫기 신호가 켜진 채 끝났을 경우를 대비
+        self.grip(DO_CLOSE, 0)      # 지난번에 닫기 신호가 켜진 채 끝났을 경우를 대비
         self.grip_open()
         self.go("initPos", "init")
         self.go("p1Up", "init")

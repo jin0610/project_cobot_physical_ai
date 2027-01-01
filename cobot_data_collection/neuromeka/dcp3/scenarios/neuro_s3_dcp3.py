@@ -8,50 +8,31 @@ import os
 import sys
 import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from robot_utils_dcp3 import ScenarioBase, scenario_main
+from robot_utils_dcp3 import ScenarioBase, scenario_main, DO_CLOSE
 
 
 class Scenario(ScenarioBase):
     def run(self):
-        # Gripper Open
-        self.grip(9, 1)             # 지난번에 닫기 신호가 켜진 채 끝났을 경우를 대비
-        time.sleep(0.2)
-        self.grip(9, 0)
-
+        self.grip(DO_CLOSE, 0)      # 지난번에 닫기 신호가 켜진 채 끝났을 경우를 대비
+        self.grip_open()
         self.go("initPos", "init")
-        #self.go("p1Up", "init")
+        self.go("p1Up", "init")
         self.go("p1", "down")
         while True:                 # Ctrl+C 또는 pkill 로 종료할 때까지 반복
             # Point1 에서 집어 Point2 에 놓기
-            # gripper close
-            self.grip(8, 1)
-            time.sleep(0.2)
-            self.grip(8,0)
-            time.sleep(1)
-
+            self.grip_close()
             self.go("p1Up", "down")
             self.go("p2Up", "move")
             self.go("p2", "down")
-            # gripper open
-            self.grip(9, 1)             
-            time.sleep(0.2)
-            self.grip(9, 0)
+            self.grip_open()
             time.sleep(1)
 
             # Point2 에서 다시 집어 Point1 에 놓기
-            # gripper close
-            self.grip(8, 1)
-            time.sleep(0.2)
-            self.grip(8,0)
-            time.sleep(1)
+            self.grip_close()
             self.go("p2Up", "down")
             self.go("p1Up", "move")
             self.go("p1", "down")
-            
-            #gripper open
-            self.grip(9, 1)             
-            time.sleep(0.2)
-            self.grip(9, 0)
+            self.grip_open()
             time.sleep(1)
 
 

@@ -115,9 +115,13 @@ HANWHA_FIELDS = (["timestamp", "conn_status", "servo_status", "emergency_stop",
                   "direct_teaching", "safety_stop", "manual_control"]
                  + [f"joint{j}_{k}" for j in range(1, 7) for k in ("angle", "velocity", "current", "temp")]
                  + [f"tcp_{a}" for a in XYZ] + ["power", "voltage", "current"])
+# 그리퍼 신호 (CSV 열 이름, 번호). DI = 그리퍼 상태, DO = 보낸 명령
+GRIP_DI = [("gripper_close_status", 8), ("gripper_open_status", 9)]
+GRIP_DO = [("gripper_close_control", 8), ("gripper_open_control", 9)]
 EXTRA_FIELDS = ([f"joint{j}_torque" for j in range(1, 7)]
                 + [f"tcp_v{a}" for a in XYZ]
-                + [f"status_{k}" for k in STATUS_KEYS])
+                + [f"status_{k}" for k in STATUS_KEYS]
+                + [name for name, _ in GRIP_DI + GRIP_DO])
 FIELDNAMES = HANWHA_FIELDS + EXTRA_FIELDS
 
 stop = threading.Event()
@@ -238,12 +242,15 @@ def _arr6(value, name):
 
 
 def read_robot(robot):
-    """한 행 읽기 (통신 5번). 상태값(ready/emergency ...)은 매 응답에 같이 오므로 따로 묻지 않는다."""
+    """한 행 읽기 (통신 7번). 상태값(ready/emergency ...)은 매 응답에 같이 오므로 따로 묻지 않는다."""
     q = _arr6(robot.call("get_joint_pos"), "joint_pos")            # deg
     qd = _arr6(robot.call("get_joint_vel"), "joint_vel")           # deg/s
     p = _arr6(robot.call("get_task_pos"), "task_pos")              # m, deg
     v = _arr6(robot.call("get_task_vel"), "task_vel")
     tau = _arr6(robot.call("get_control_torque"), "torque")
+    di, do = robot.call("get_di"), robot.call("get_do")            # 번호 순서대로 0/1
+    if not isinstance(di, list) or not isinstance(do, list):
+        raise RuntimeError(f"DI/DO 읽기 실패: {di}, {do}")
     st = robot.status
 
     row = {"conn_status": 1, "servo_status": st["ready"], "emergency_stop": st["emergency"],
@@ -257,6 +264,8 @@ def read_robot(robot):
         row[f"tcp_v{a}"] = round(v[i], 6)
     for k in STATUS_KEYS:
         row[f"status_{k}"] = st[k]
+    row.update({name: di[i] for name, i in GRIP_DI})
+    row.update({name: do[i] for name, i in GRIP_DO})
     return row
 
 

@@ -18,6 +18,7 @@ from neuromeka import IndyDCP2
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config_dcp2.ini")
 JOINT_LIMITS = [175, 175, 175, 175, 175, 215]       # Indy7 관절 한계 ±(deg), J1~J6
+DO_CLOSE, DO_OPEN = 8, 9                          # 그리퍼 DO 번호: 닫기, 열기
 TIMEOUT_SEC = 3                                     # 로봇 연결/응답 제한 시간
 RECONNECT_SEC = 5                                   # 연결 실패 후 다시 시도하는 간격
 COMM_LOST_LIMIT_SEC = 30                            # 이동 중 통신이 끊겼을 때 기다리는 최대 시간
@@ -267,18 +268,18 @@ class ScenarioBase:
         return self.robot.wait_move(start, self.points[point], at, action)
 
     def grip(self, number, value):
-        """DO 번호에 신호 전달. 예) self.grip(0, 1)"""
+        """DO 번호에 신호 전달. 예) self.grip(8, 1)"""
         self.robot.send("set_do", number, value)
 
     def grip_open(self):
-        self.grip(0, 1)
+        self.grip(DO_OPEN, 1)
         time.sleep(0.2)
-        self.grip(0, 0)
+        self.grip(DO_OPEN, 0)
 
     def grip_close(self):
-        self.grip(1, 1)
+        self.grip(DO_CLOSE, 1)
         time.sleep(0.2)
-        self.grip(1, 0)
+        self.grip(DO_CLOSE, 0)
         time.sleep(1)
 
     def make_points(self):

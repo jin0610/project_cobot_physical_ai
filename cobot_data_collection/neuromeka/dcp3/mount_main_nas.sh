@@ -3,7 +3,7 @@
 
 DEFAULT_NAS_IP="192.168.10.10"
 NAS_SHARE="SD Tech_대용량파일_동기화금지"
-NAS_BASE_PATH="1-1세부_로봇센터 데이터"
+NAS_BASE_PATH="1-1세부_로봇 데이터/raw"
 
 MOUNT_PATH="/mnt/nas/cctv"
 SMB_VERSION="2.0"

@@ -17,6 +17,7 @@ from neuromeka import IndyDCP3
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config_dcp3.ini")
 LIMIT_MARGIN_DEG = 2                                # 관절 한계에서 이만큼 안쪽까지만 이동
+DO_CLOSE, DO_OPEN = 8, 9                          # 그리퍼 DO 번호: 닫기, 열기
 TIMEOUT_SEC = 3                                     # 로봇 응답 제한 시간
 COMM_LOST_LIMIT_SEC = 10                            # 이동 중 통신이 끊겼을 때 기다리는 최대 시간
 
@@ -212,18 +213,18 @@ class ScenarioBase:
         return self.robot.move_joint(self.points[point], self.c["vel"][speed], self.c["acc_ratio"], at, action)
 
     def grip(self, number, value):
-        """DO 번호에 신호 전달. 예) self.grip(0, 1)"""
+        """DO 번호에 신호 전달. 예) self.grip(8, 1)"""
         self.robot.call("set_do", [{"address": number, "state": value}])
 
     def grip_open(self):
-        self.grip(0, 1)
+        self.grip(DO_OPEN, 1)
         time.sleep(0.2)
-        self.grip(0, 0)
+        self.grip(DO_OPEN, 0)
 
     def grip_close(self):
-        self.grip(1, 1)
+        self.grip(DO_CLOSE, 1)
         time.sleep(0.2)
-        self.grip(1, 0)
+        self.grip(DO_CLOSE, 0)
         time.sleep(1)
 
     def make_points(self):
@@ -292,7 +293,7 @@ def scenario_main(scenario_class):
             scenario_class(robot, cfg).make_points()
             print("[확인] 계산 성공. 로봇은 움직이지 않았습니다.")
         else:
-            print("[INFO] 시나리오 실행 (수집 없음). 종료: Ctrl+C")
+            print("[INFO] 시나리오 실행. 종료: Ctrl+C")
             scenario_class(robot, cfg).start()
     except KeyboardInterrupt:
         robot.stop()

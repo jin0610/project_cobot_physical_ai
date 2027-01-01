@@ -1,15 +1,14 @@
 """
-    뉴로메카 Indy7: CCTV 녹화 + 로봇 데이터 CSV 수집 + 시나리오 실행
+    뉴로메카 Indy7: CCTV 녹화 + 로봇 데이터 CSV 수집 (로봇을 움직이지 않음)
 
-    전달인자 14개 :
-    python3 data_recorder_nas_dcp3.py <frontIP|-> <sideIP|-> <ROBOT_IP> <NAS_FOLDER> <시나리오|->
+    전달인자 13개 :
+    python3 data_recorder_nas_dcp3.py <frontIP|-> <sideIP|-> <ROBOT_IP> <NAS_FOLDER>
                                 <제조사> <모델> <로봇번호> <조건> <방향> <동작> <무게코드> <예비1|-> <예비2|->
     예시:
-    python3 data_recorder_nas_dcp3.py 192.168.10.90 192.168.10.91 192.168.10.240 indy7_1 neuro_s1_dcp3 nm indy7 1 1 1 1 0 0 0
+    python3 data_recorder_nas_dcp3.py 192.168.10.90 192.168.10.91 192.168.10.240 indy7_1 nm indy7 1 1 1 1 0 0 0
 
     설정파일(config_dcp3.ini)과 동일한 위치에 있어야 함.
-    시나리오 위치 : scenarios 
-
+    이동은 scenarios 폴더의 시나리오를 다른 터미널에서 따로 실행
 """
 import csv
 import io
@@ -19,11 +18,10 @@ import sys
 import ctypes
 import time
 import threading
-import importlib
 import signal
 import traceback
 from datetime import datetime
-from robot_utils_dcp3 import Robot, load_config, read_params, OP_NORMAL
+from robot_utils_dcp3 import Robot, load_config, OP_NORMAL
 
 # 로봇 동작 상태(op_state) 번호. CSV 의 상태 열을 채울 때 사용
 OP_TEACHING, OP_COLLISION = 7, 8                    # 직접교시, 충돌
@@ -33,11 +31,11 @@ OP_SAFETY_STOP = (2, 8, 9, 15)                      # 위반, 충돌, 정지 후
 EMG_BIT = 1 << 18                                   # violation_code 의 비상정지 버튼 표시
 
 # ===== 전달인자 =====
-USAGE = ("사용법: python3 data_recorder_nas_dcp3.py <frontIP|-> <sideIP|-> <ROBOT_IP> <NAS_FOLDER> <시나리오|-> "
+USAGE = ("사용법: python3 data_recorder_nas_dcp3.py <frontIP|-> <sideIP|-> <ROBOT_IP> <NAS_FOLDER> "
          "<제조사> <모델> <로봇번호> <조건> <방향> <동작> <무게코드> <예비1|-> <예비2|->\n"
-         "예시: python3 data_recorder_nas_dcp3.py 192.168.10.90 192.168.10.91 192.168.10.240 indy7_1 neuro_s1_dcp3 "
+         "예시: python3 data_recorder_nas_dcp3.py 192.168.10.90 192.168.10.91 192.168.10.240 indy7_1 "
          "nm indy7 1 1 1 1 0 0 0")
-if len(sys.argv) != 15:
+if len(sys.argv) != 14:
     print(USAGE)
     sys.exit(1)
 
@@ -45,19 +43,18 @@ FRONT_IP = sys.argv[1]
 SIDE_IP = sys.argv[2]
 ROBOT_IP = sys.argv[3]
 NAS_FOLDER = sys.argv[4]
-SCENARIO_NAME = sys.argv[5]
 try:
-    MANUFACTURER = sys.argv[6]
-    MODEL = sys.argv[7]
-    ROBOT_NUM = int(sys.argv[8])
-    CONDITION = int(sys.argv[9])
-    DIRECTION = int(sys.argv[10])
-    ACTION_TYPE = int(sys.argv[11])
-    WEIGHT_CODE = int(sys.argv[12])
-    SPARE01 = int(sys.argv[13]) if sys.argv[13] != "-" else 0
-    SPARE02 = int(sys.argv[14]) if sys.argv[14] != "-" else 0
+    MANUFACTURER = sys.argv[5]
+    MODEL = sys.argv[6]
+    ROBOT_NUM = int(sys.argv[7])
+    CONDITION = int(sys.argv[8])
+    DIRECTION = int(sys.argv[9])
+    ACTION_TYPE = int(sys.argv[10])
+    WEIGHT_CODE = int(sys.argv[11])
+    SPARE01 = int(sys.argv[12]) if sys.argv[12] != "-" else 0
+    SPARE02 = int(sys.argv[13]) if sys.argv[13] != "-" else 0
 except ValueError:
-    print("[ERROR] 8~14번 전달인자는 숫자여야 합니다 (예비1/2는 '-' 가능).")
+    print("[ERROR] 7~13번 전달인자는 숫자여야 합니다 (예비1/2는 '-' 가능).")
     print(USAGE)
     sys.exit(1)
 
@@ -85,24 +82,6 @@ except Exception as e:
     print(f"[ERROR] 설정파일 오류 ({CONFIG_PATH}): {e!r}")
     sys.exit(1)
 CAMERA_CREDENTIALS = {"front": (CAMERA_USER, CAMERA_PASSWORD), "side": (CAMERA_USER, CAMERA_PASSWORD)}
-
-# 시나리오 불러오기 (로봇 연결 전에 먼저 확인)
-SCENARIO = None
-if SCENARIO_NAME != "-":
-    module_name = SCENARIO_NAME[:-3] if SCENARIO_NAME.endswith(".py") else SCENARIO_NAME
-    sys.path.insert(0, os.path.join(HERE, "scenarios"))
-    try:
-        SCENARIO = importlib.import_module(module_name)
-        read_params(CFG)
-    except ImportError as e:
-        print(f"[ERROR] 시나리오 'scenarios/{module_name}.py' 을(를) 불러오지 못했습니다: {e}")
-        sys.exit(1)
-    except ValueError as e:
-        print(f"[ERROR] 설정파일 오류 ({CONFIG_PATH}): {e}")
-        sys.exit(1)
-    if not callable(getattr(SCENARIO, "Scenario", None)):
-        print(f"[ERROR] 시나리오 '{module_name}' 에 class Scenario 가 없습니다.")
-        sys.exit(1)
 
 CAMERAS = []
 if FRONT_IP != "-":
@@ -140,10 +119,14 @@ DCP3_JOINT_SERVO = [("servo_torque", "torques"), ("brake_active", "brake_actives
 DCP3_TCP_STATE = [("a", "pddot"), ("des_", "pdes"), ("des_v", "pdotdes"), ("des_a", "pddotdes")]
 DCP3_MOTION = ["traj_state", "traj_progress", "is_pausing", "is_stopping", "has_motion",
                "speed_ratio", "motion_id", "remain_distance", "motion_queue_size", "cur_traj_progress"]
+# 그리퍼 신호 (CSV 열 이름, 번호). DI = 그리퍼 상태, DO = 보낸 명령
+GRIP_DI = [("gripper_close_status", 8), ("gripper_open_status", 9)]
+GRIP_DO = [("gripper_close_control", 8), ("gripper_open_control", 9)]
 DCP3_FIELDS = ([f"joint{j}_{k}" for k, _ in DCP3_JOINT_STATE + DCP3_JOINT_SERVO for j in range(1, 7)]
                + [f"tcp_{k}{a}" for k, _ in DCP3_TCP_STATE for a in XYZ]
                + ["manipulability"] + DCP3_MOTION
-               + ["op_state", "sim_mode", "violation_code", "violation_str"])
+               + ["op_state", "sim_mode", "violation_code", "violation_str"]
+               + [name for name, _ in GRIP_DI + GRIP_DO])
 FIELDNAMES = HANWHA_FIELDS + EXTRA_FIELDS + DCP3_FIELDS
 
 stop = threading.Event()
@@ -300,7 +283,7 @@ def read_power(servo):
 
 
 def read_robot(robot):
-    """한 행 읽기. 통신 4번 (이상 상태일 때 위반 정보, 1초마다 수동모드 추가).
+    """한 행 읽기. 통신 6번 (이상 상태일 때 위반 정보, 1초마다 수동모드 추가).
     단위: 관절 deg, TCP mm/deg, 토크 Nm. DCP2 는 TCP 가 m 이었지만 DCP3 는 mm 라서 그대로 저장."""
     d = robot.call("get_control_data")            # 관절/TCP 위치·속도, 동작 상태
     servo = robot.call("get_servo_data")          # 관절별 전류/온도/전압/서보 상태
@@ -362,6 +345,9 @@ def read_robot(robot):
     row["sim_mode"] = _value(d.get("sim_mode"))
     row["violation_code"] = vio.get("violation_code", "")
     row["violation_str"] = vio.get("violation_str", "")
+    for name, columns in (("get_di", GRIP_DI), ("get_do", GRIP_DO)):
+        signals = {x["address"]: x["state"] for x in robot.call(name)["signals"]}      # {번호: 0/1}
+        row.update({column: signals.get(i, "") for column, i in columns})
     return row
 
 
@@ -479,12 +465,6 @@ def main():
     if not robot.connect():
         print(f"[ERROR] 로봇 연결 실패: {ROBOT_IP}")
         sys.exit(1)
-    if SCENARIO:
-        try:
-            robot.check_ready()
-        except Exception as e:
-            print(f"[ERROR] {e}")
-            sys.exit(1)
 
     cam_threads = []
     for camera_ip, camera_name in CAMERAS:
@@ -500,27 +480,13 @@ def main():
     poller.start()
     saver.start()
     try:
-        if SCENARIO:
-            log(f"[INFO] 시나리오 실행: {SCENARIO.__name__}")
-            try:
-                SCENARIO.Scenario(robot, CFG).start()
-                log("[INFO] 시나리오가 끝났습니다.")
-            except Exception as e:             # 로봇 이동이 실패해도 녹화/수집은 계속한다
-                log(f"[경고] {datetime.now():%Y-%m-%d %H:%M:%S} 시나리오 중단, 로봇은 더 움직이지 않습니다: {e!r}\n"
-                    f"[경고] 녹화와 수집은 계속합니다. 로봇을 다시 움직이려면 종료(Ctrl+C 또는 pkill) 후 다시 실행하세요.")
-                robot.stop()
-                while True:
-                    time.sleep(1)
-        else:
-            log("[INFO] 시나리오 없이 수집/녹화만 합니다. 종료: Ctrl+C 또는 pkill")
-            while True:
-                time.sleep(1)
+        log("[INFO] 수집/녹화를 시작합니다. 종료: Ctrl+C 또는 pkill")
+        while True:
+            time.sleep(1)
     except KeyboardInterrupt:
         log("종료 중...")
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        if SCENARIO:                           # 시나리오가 움직인 경우에만 정지
-            robot.stop()
         stop.set()
         poller.join()
         poll_done.set()
